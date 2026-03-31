@@ -1,5 +1,6 @@
 # Duży projekt zaliczeniowy z ASD 2025
 # PharmDB – system zarządzania i analizy leków
+from collections import deque
 
 class PharmDB:
     # Klasa przechowująca kompleksową bazę danych leków oraz umożliwiająca analizę ich wzajemnych zależności.
@@ -7,12 +8,13 @@ class PharmDB:
     # i optymalizacji ich doboru.
     #
     # Kazdy lek jest opisany następującymi atrybutami:
-    # - id: unikalny identyfikator nadawany przez system (np. "D0001", "D0002")
+    # - id: unikalny identyfikator nadawany przez system 
     # - name: unikalna nazwa leku (np. "Apap", "Ibuprom")
     # - indications: lista wskazań terapeutycznych (chorób) wraz z poziomem skuteczności (skala 1-10)
     # - substitutes: lista leków, które mogą być zastąpione przez dany lek
     #               (jeśli lek A ma na liście substitutes lek B, oznacza to, że B może być zastąpiony przez A)
     # - side_effects: lista działań niepożądanych (nazwa objawu, poziom dolegliwości 1-3, częstotliwość)
+    
 
     def __init__(self):
         # Inicjalizuje bazę danych leków oraz odpowiednie struktury danych.
@@ -21,6 +23,10 @@ class PharmDB:
         self.drug_counter = 0 #zliczamy ile jest leków w bazie, zaczynamy od 0, będzie to takze podstawa dla identyfikatora lekow
         self.drugs = {} #przechowuje wszystkie leki w slowniku, zalozenie z zadania ze nie mamy duplikatow uprawnia do korzystania z tego zamiast ze zbiorow   
         self.disease_to_heap = {} #przechowujemy w slowniku jako klucz kolejne objawy/choroby oraz obiekty PQueue zawierajace (skutecznosc, nazwa_leku) sortowane wg zmiennej skutecznosc
+        self.graph = Graph() #graf zamiennikow 
+        self.longest_len_to = {} #slownik do przechowywania najdluzszej listy lekow ktore prowadza do niego (programowanie dynamiczne), kluczem jest identyfikator leku, a wartoscia najdluzsza sciezka lekow prowadzaca do niego
+        self.longest_prev = {} #slownik przechowujacy te najdluzsze sciezki, kluczem jest identyfikator leku, a wartoscia poprzedni lek w najdluzszej sciezce do niego prowadzacej
+        self.longest_end = None #identyfikator ostatniego leku w najdluzszej sciezce do niego prowadzacej 
 
     def add_drug(self, drug_name, indications=None, substitutes=None, side_effects=None):
         # Dodaje nowy lek do bazy danych o podanych wskazaniach terapeutycznych, 
@@ -43,19 +49,10 @@ class PharmDB:
         
         self.drug_counter += 1
         # zwiekszamy licznik lekow w bazie o 1
+        drug_id = f"LEK{self.drug_counter}" 
+        drug_order = self.drug_counter #liczba porzadkowa odpowiadajaca kolejnosci dodania do bazy danych
 
-        drug_id = f"LEK{self.drug_counter:05}" 
-        # przydzielamy identyfikator dodawanemu lekowi o postaci "LEKXXXXX", gdzie zapisujemy liczbe z dokladnoscia do 5 cyfr znaczacych 
-        # (np. "LEK000001" dla pierwszego leku); jednoczesnie robi sie tu problem gdy baza danych bedzie miala miec wiecej niz 99999 lekow;
-        # mozna tez zainicjallizowac inna wartosc cyfr znaczacych aby przewidziec wiecej miejsca na dane, jednak wg informacji ze strony
-        # https://rejestry.ezdrowie.gov.pl/rpl/search/public w Polsce zarejestrowanych jest ok. 23 000 produktow leczniczych, zatem za rozsadne
-        # uwazam nalozenie ograniczenia na 99999 pozycji w bazie
-
-
-
-
-
-        risk_score = 0
+        risk_score = 0.0
         worst_side_effect_name = 'Name'
         worst_frequency = 0 #inicjalizuje od 0 zeby pierwsza wartosc na pewno zostala zapisana
         worst_severity = 0
@@ -85,8 +82,10 @@ class PharmDB:
 
         #liczba wskazan terapetucznych o wartosciach conajmniej indeksowana numerem elementu efficacy_counts
         #aby zmiescic sie w odpowiedniej zlozonosci obliczeniowej korzystam z takiej oto listy i petli
+        indications_dict = {}
         efficacy_counts = [0]*11
         for indication, efficacy in indications:
+            indications_dict[indication] = efficacy #bede przechowywac w slowniku
             for index in range(1, efficacy+1): #dodaje +1 wartosc do kazdego elementu do momentu kiedy nie zrownam sie z konkretna wartoscia efektywnosci
                 efficacy_counts[index] += 1
             if indication not in self.disease_to_heap: #jesli nie ma, tworze zarazem kopiec max dla danego wskazania terapeutycznego 
@@ -96,16 +95,39 @@ class PharmDB:
         #o danej efektywnosci dla konkretnego leku, w ten sam sposob dzieki temu bedzie pozniej dzialala
         # funkcja number_of_indications  
 
-        #licznik zastepowanych lekow rowniez bedzie przechowywany jako zmienna w slowniku self.drugs
-        for id in substitutes:
-            if id in self.drugs:
-                self.drugs[id]['alternative_drug_count'] +=1
-        #sprawdzam po kolei wszystkie leki ktore dany lek zastepuje i aktualizuje ich wartosci alternative_drug_count
-        #wykorzystane to bedzie do funkcji number_of_alternative_drugs
+        #do grafu zamiennikow dodaje dodawany lek jako wierzcholek oraz tworze krawedzie miedzy nim a jego zamiennikami
+        self.graph.add_vertex(drug_id)
+        for substitute_id in substitutes:
+            self.graph.add_edge(substitute_id, drug_id)
+            #self.graph.add_edge(drug_id, substitute_id)
+            if substitute_id in self.drugs:
+                self.drugs[substitute_id]['alternative_drug_count'] += 1
+                        #licznik zastepowanych lekow rowniez bedzie przechowywany jako zmienna w slowniku self.drugs
+                        #sprawdzam po kolei wszystkie leki ktore dany lek zastepuje i aktualizuje ich wartosci alternative_drug_count
+                        #wykorzystane to bedzie do funkcji number_of_alternative_drugs
 
+        #za pomoca programowanie dynamicznego szukamy najdluzszej listy zamiennikow dla tego konkretnego leku
+        #inicjalizujemy lancuch z samym jednym lekiem
+        best_length = 1
+        best_previous = None
+        #iterujemy po wszystkich jego zamiennikach
+        for substitute in substitutes:
+            #sprawdzamy czy dla tego zamiennika mamy juz obliczona dlugosc lancucha, jesli tak to dodajemy do obecnie badanego
+            if substitute in self.longest_len_to:
+                candidate = self.longest_len_to[substitute] + 1
+                #jesli to lepsze niz najlepsza obecnie dlugosc to aktualizujemy najlepsza dlugosc
+                if candidate > best_length:
+                    best_length = candidate
+                    best_previous = substitute
+        #zapisujemy w slownikach jako bazach do przechowywania elementow programowania dynamicznego
+        self.longest_len_to[drug_id] = best_length
+        self.longest_prev[drug_id] = best_previous
+        #aktualizujemy wskaznik najdluzszego lancucha zamiennikow lekow
+        if self.longest_end is None or best_length >self.longest_len_to[self.longest_end]:
+            self.longest_end = drug_id
 
         #dodaje do slownika self.drugs obiekt o kluczu drug_id i o wszystkich wyliczonych tutaj wlasnosciach
-        self.drugs[drug_id] = {'name': drug_name, 'indications': indications, 'substitutes': substitutes, 'side_effects': side_effects, 'risk_score' : risk_score, 'worst_side_effect':worst_side_effect_name, 'efficacy_counts': efficacy_counts, 'alternative_drug_count': 0}
+        self.drugs[drug_id] = {'name': drug_name, 'indications': indications_dict, 'substitutes': substitutes, 'side_effects': side_effects, 'risk_score' : risk_score, 'worst_side_effect':worst_side_effect_name, 'efficacy_counts': efficacy_counts, 'alternative_drug_count': 0, 'drug_order' : drug_order}
         return drug_id
 
     def number_of_indications(self, drug_id, min_efficacy):
@@ -181,37 +203,34 @@ class PharmDB:
         #
         # Wymagana złożoność czasowa: funkcja powinna działać istotnie szybciej niż O(D+S)
 
-        #idea: przeszukiwanie wszerz grafu zamiennikow z ograniczeniem na glebokosc poszukiwania
-        #tworzymy graf skierowany dla substytutow przegladajac wszystkie id lekow oraz ich zamiennikow (co zczytujemy ze slownika self.drugs)
-        #nastepnie za pomoca zmodyfikowanego kodu z wykladu dla poszukiwania BFS przeszukujemy wszerz w poszukiwaniu zamiennika o najnizszym risk_score
-        #w odpowiednim momencie go aktualizujac jesli znajdziemy lepszy, jesli nie to wartosci pozostana domyslne 
+        #idea: standardowe BFS z ograniczeniem na maksymalna odleglosc 
         
-        node_ids = list(self.drugs.keys()) #identyfikatory lekow to wierzcholki
-        edges = []
-        for source_node_id, data in self.drugs.items():
-            for target_node_id in data['substitutes']: #przegladam tylko listy zamiennikow
-                edges.append((target_node_id, source_node_id)) #dolaczam kolejne krawedzie w "odwroconej" kolejnosci
-        #tworze graf skierowany dla substytutow
-        graph = Graph(node_ids, edges, directed= True)
+        best_id = drug_id
+        best_risk = self.drugs[drug_id]['risk_score']
 
-        #tworze liste osiagalnych zamiennikow 
-        #sa to id tych lekow
-        reachable = graph.BFSFromNode(drug_id, max_steps)
-        
-        best_candidate = drug_id
-        min_risk = self.drugs[drug_id]['risk_score']
-
-        for other_drug in reachable:
-            
-            if other_drug == drug_id:
+        queue = deque([(drug_id, 0)])
+        visited = {drug_id}
+        while queue:
+            node, distance = queue.popleft()
+            #przerywamy jesli osiagnelismy maksymalna odleglosc
+            if distance > max_steps:
                 continue
-            risk = self.drugs[other_drug]['risk_score']
-            if risk<min_risk:
-                min_risk = risk
-                best_candidate = other_drug
-        return best_candidate
-    
+            #sprawdzamy kandydata na najlepszy zamiennik
+            if node != drug_id:
+                risk = self.drugs[node]['risk_score']
+                #jesli jest lepszy to zamieniamy
+                if risk < best_risk:
+                    best_risk = risk
+                    best_id = node
 
+            if distance <= max_steps:
+                #jesli nie osiagnelismy maksymalnego dystansu to do kolejki dodajemy wszystkich bezposrednich zamiennikow ktorych jeszcze nie odwiedzilismy
+                #dodajemy ich do kolejki z dystansem +1
+                for neighbour in self.graph.neighbours(node):
+                    if neighbour not in visited:
+                        visited.add(neighbour)
+                        queue.append((neighbour, distance+1))
+        return best_id
 
     def longest_alternative_list(self):
         # Zwraca listę identyfikatorów leków stanowiącą najdłuższy ciąg zamienników leków,
@@ -224,39 +243,20 @@ class PharmDB:
         #   list: lista identyfikatorów leków
         #
         # Wymagana złożoność czasowa: O(d), gdzie d to długość zwracanej listy
+        # idea: odtwarzamy najdluzsza trase z programowania dynamicznego, zaczynamy od globalnego wskaznika leku ktory jest na koncu najdluzszej listy 
+        # nastepnie dodajemy go do listy, odczytujemy jego najdluzsza liste poprzednikow ze slownika i cofamy sie iteracyjnie dalej
+        # na koncu odwracamy te liste
+        if self.longest_end is None:
+            return []
+        path = []
+        current = self.longest_end
+        while current is not None:
+            path.append(current)
+            current = self.longest_prev[current]
+        path.reverse()
+        return path
         
-        node_ids = list(self.drugs.keys()) #identyfikatory lekow to wierzcholki
-        edges = []
-        for source_node_id, data in self.drugs.items():
-            for target_node_id in data['substitutes']: #przegladam tylko listy zamiennikow
-                edges.append((target_node_id, source_node_id)) #dolaczam kolejne krawedzie w "odwroconej" kolejnosci
-        #tworze graf skierowany dla substytutow
-        graph = Graph(node_ids, edges, directed= True)
 
-        #idea: szukamy najdluzszej sciezki za pomoca dfs ze spamietywaniem zamiast kolorowania
-        #bo operacja czytania ze slownika i tak ma koszt staly
-        memoisation = {}
-        def dfs(node):
-            if node in memoisation: #jesli juz bylismy, to mamy zapisane w slowniku
-                return memoisation[node]
-            #jesli nie, to inicjalizuje wszystko
-            
-            max_path = [node] #obecnie najdluzsza sciezka z tego node to sam node
-            for neighbor in graph.nodes[node].neighbors: #sprawdzamy sasiadow
-                path = dfs(neighbor.id) #przeszukuje wglab
-                if len(path) +1 > len(max_path):  #jesli znalazlem dluzsza sciezke to ja dolaczam
-                    max_path = [node] + path 
-            memoisation[node] = max_path
-            return max_path
-
-
-        longest_path = [] #sprawdzam najdlusza sciezke dla kazdego wierzcholka
-        for node_id in node_ids:
-            path = dfs(node_id)
-            if len(path)>len(longest_path):
-                longest_path = path
-
-        return longest_path
     
     
     def find_best_drug_for_indication(self, disease_name):
@@ -275,9 +275,10 @@ class PharmDB:
         #pamietamy ze w slowniku disease_to_heap trzymamy kopiec typu max z elementami (efficacy, drug_id), zatem wystarczy wyciagnac gorny element kopca
         #zeby znalezc najlepszy lek na dana dolegliwosc
 
-        if disease_name not in self.disease_to_heap: #zabezpieczenie zeby nie odczytac wartosci ktorej nie ma
+        if disease_name not in self.disease_to_heap or not self.disease_to_heap.get(disease_name): #zabezpieczenie zeby nie odczytac wartosci ktorej nie ma
             return ""
-        return self.disease_to_heap[disease_name].FindMax()[1]  
+        top = self.disease_to_heap.get(disease_name).FindMax()
+        return top[1] 
 
 
     def update_best_indication(self, disease_name, new_efficacy):
@@ -290,25 +291,26 @@ class PharmDB:
         #
         # Wymagana złożoność czasowa: O(log K)
 
-
+        #korzystamy z kopcow ktore opisalismy w funkcji add_drug oraz zainicjowalismy w __init__, na samej gorze kopca znajduje sie najlepszy lek
+        #stad tez wyciagamy go, zmieniamy jego skutecznosc oraz w petli liczbe wskazan terapeutycznych do konkretnej skutecznosci (rozpatrujemy przypadki gdy skutecznosc sie zmienia w gore oraz w dol)
+        #nastepnie z nowa skutecznoscia umieszczamy ponownie lek w kopcu
         heap = self.disease_to_heap[disease_name]
-        old_efficacy, name = heap.ExtractMax()
-        #znajdujemy lek o najlepszej skutecznosci wyciagajac go z kopca
-        
-        indications = self.drugs[name]['indications']
-        for i in range(len(indications)): 
-            if indications[i][0] == disease_name:
-                indications[i] = (disease_name, new_efficacy)
-                break
-        #aktualizacja danych w indications
+        top = heap.ExtractMax()
+        if top is None:
+            return
+        old_efficacy, drug_id = top
 
-        eff_counts = self.drugs[name]["efficacy_counts"]
-        for i in range(old_efficacy+1, new_efficacy+1):
-            eff_counts[i] += 1
-        #aktualizacja danych w efficacy_counts
+        self.drugs[drug_id]['indications'][disease_name] = new_efficacy
 
-        heap.Insert((new_efficacy, name))
-        #zwracamy go z powrotem do kopca
+        efficacy_counts = self.drugs[drug_id]['efficacy_counts']
+        if new_efficacy>old_efficacy:
+            for i in range(old_efficacy+1, new_efficacy+1):
+                efficacy_counts[i]+=1
+        elif new_efficacy<old_efficacy:
+            for i in range(new_efficacy+1, old_efficacy+1):
+                efficacy_counts[i] -= 1
+
+        heap.Insert((new_efficacy, drug_id))
 
 
 
@@ -365,70 +367,21 @@ class PQueue:
        else:
           return x
        
-#implementacja grafow z wykladu
-#potrzebny bedzie BFS, lekko jednak zmodyfikowany o maksymalna glebokosc poszukiwan 
-class BackEdgeError(Exception):
-    pass
-
-class GraphNode:
-    def __init__(self, node_id):
-        self.id = node_id
-        self.neighbors = []
-    def AddNeighbor(self, neighbor):
-        self.neighbors.append(neighbor)
-
-    def DFS(self, color):
-        color[self.id] = "grey"
-        for node in self.neighbors:
-            if color[node.id]=="white":
-                node.DFS(color)
-        color[self.id] = "black"
-
+#implementacja grafow wykorzystujaca slowniki, osobno dodajemy do grafu krawedzie oraz wierzcholki
+#rozszerzamy o funkcje zwrajaca sasiadujace wierzcholki
+#graf jest skierowany (tworzymy krawedz (u,v) w funkcji add_edge)
+#wykorzystamy ja do przechowywania zamiennikow
 class Graph:
-    def __init__(self, node_ids, edges, directed=True):
-       self.nodes = {nid: GraphNode(nid) for nid in node_ids}
-       if directed:
-           edges_rev = []
-       else:
-           edges_rev = [(trg, src) for (src, trg) in edges]
-       for source, target in edges + edges_rev:
-           self.nodes[source].AddNeighbor(self.nodes[target])
-    def PrintEdges(self):
-        for sid, snode in self.nodes.items():
-            for tnode in snode.neighbors:
-                print(sid, "->", tnode.id)
-    def BFSFromNode(self, source, max_steps): 
-        #implementacja z wykladu zmodyfikowana o max_steps
-        #podobniez fragmenty kodu z wykladu gdzie uzywano klasy Queue() zastapiano 
-        #pythonowa implementacja w postaci collections.deque, zamieniono tez odpowiednie metody, te zmiany oznaczono #deque
-        #fragmenty funkcji odpowiadajace za zatrzymanie poszukiwan po osiagnieciu max_steps oznaczono #MODYFIKACJA
-
-        from collections import deque
-        distance = {nid: float('inf') for nid in self.nodes}  #MODYFIKACJA
-        distance[source] = 0 #MODYFIKACJA
-        result =[] #MODYFIKACJA
-        
-        color = {nid: "white" for nid in self.nodes}
-        todo = deque() #deque
-        color[source] = "grey"
-        todo.append(source) #deque
-        
-        while todo: #deque
-            current = todo.popleft() #deque
-            
-            dist = distance[current] #MODYFIKACJA
-            if dist<=max_steps: #MODYFIKACJA
-                result.append(current) #MODYFIKACJA
-            if dist > max_steps: #MODYFIKACJA
-                continue #MODYFIKACJA
-
-            for node in self.nodes[current].neighbors:
-                if color[node.id]=="white":
-                    color[node.id] = "grey"
-                    distance[node.id] = dist +1 #MODYFIKACJA
-                    todo.append(node.id) #deque
-            color[current] = "black"
-
-        return result #bedzie to lista id lekow osiagalnych przy danym max_steps
-    
-
+    def __init__(self):
+       self.adj = {}
+    def add_vertex(self, v):
+        if v not in self.adj: 
+            self.adj[v] = []
+    def add_edge(self, u, v):
+        if u not in self.adj: 
+            self.adj[u] = []
+        if v not in self.adj: 
+            self.adj[v] = []
+        self.adj[u].append(v)
+    def neighbours(self, u):
+        return self.adj.get(u, [])
